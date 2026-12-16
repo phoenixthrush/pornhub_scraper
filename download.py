@@ -1,8 +1,33 @@
+import os
 import subprocess
 import sys
-from fcntl import LOCK_EX, LOCK_NB, flock
 
 from common import LIBRARY_ROOT, LINK, artist_folder, cleanup_partial_downloads
+
+if os.name == "nt":
+    import errno
+    import msvcrt
+
+    # Windows file locks are mandatory, so locking the first byte would make
+    # the link list unreadable for other tools while a download is running.
+    # Lock one byte far beyond the end of the file instead.
+    LOCK_OFFSET = 2**31 - 1
+
+    def lock_exclusive(stream):
+        stream.seek(LOCK_OFFSET)
+        try:
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as error:
+            if error.errno in {errno.EACCES, errno.EDEADLK, errno.EAGAIN}:
+                raise BlockingIOError from error
+            raise
+        finally:
+            stream.seek(0)
+else:
+    from fcntl import LOCK_EX, LOCK_NB, flock
+
+    def lock_exclusive(stream):
+        flock(stream.fileno(), LOCK_EX | LOCK_NB)
 
 
 def upgrade_yt_dlp():
@@ -61,7 +86,7 @@ def main():
     try:
         with (LIBRARY_ROOT / "_links.txt").open(encoding="utf-8") as links_file:
             try:
-                flock(links_file, LOCK_EX | LOCK_NB)
+                lock_exclusive(links_file)
             except BlockingIOError:
                 print("Another download run is active.", file=sys.stderr)
                 return 1
